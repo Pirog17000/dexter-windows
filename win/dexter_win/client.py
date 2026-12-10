@@ -119,9 +119,13 @@ class WinPermissions:
 
 
 class WinLocalServer(LocalServer):
-    """Starts the model server on this PC when no server answers, and stops it when the MCP ends."""
+    """Starts the model server on this PC when no server answers, and stops it when the MCP ends. The server
+    also stops by itself when idle, see dexter_win.idle."""
 
     def ensure_running(self, within_s: float, on_wait: Callable[[float], None]) -> None:
+        if self.process is not None and self.process.poll() is not None:
+            # It stopped by itself when idle. Whichever server answers now, if any, another MCP started.
+            self.process = None
         try:
             super().ensure_running(within_s, on_wait)
         except LocalServerError as error:

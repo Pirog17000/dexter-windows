@@ -7,6 +7,7 @@ import sys
 import anyio
 
 import dexter_win
+from dexter_win import idle
 
 LAUNCHER_VARIABLE = "DEXTER_LAUNCHER"
 
@@ -34,16 +35,25 @@ PARAGRAPHS = (
         "yet, and loading the model onto the GPU can take up to a minute. The setup tool is not used here.",
     ),
 )
+MODEL_PARAGRAPH = PARAGRAPHS[-1][1]
 
 
-def for_windows(text: str) -> str:
+def idle_note(idle_s: float) -> str:
+    return (
+        f" A session with no tool call for {idle.shown(idle_s)} is closed and the model leaves the GPU. The next "
+        "act opens a new session, takes no actions, and loads the model again."
+    )
+
+
+def for_windows(text: str, idle_s: float = 0.0) -> str:
     for old, new in SENTENCES:
         text = text.replace(old, new)
     paragraphs = text.split("\n\n")
     for index, paragraph in enumerate(paragraphs):
         for start, new in PARAGRAPHS:
             if paragraph.startswith(start):
-                paragraphs[index] = new + ("\n" if paragraph.endswith("\n") else "")
+                note = idle_note(idle_s) if idle_s and new is MODEL_PARAGRAPH else ""
+                paragraphs[index] = new + note + ("\n" if paragraph.endswith("\n") else "")
     return "\n\n".join(paragraphs)
 
 
@@ -83,9 +93,13 @@ def main() -> None:
     log_path = configure_process_log(logs, (*LOGGER_NAMES, "dexter_win"))
     log.info("Log file %s", log_path)
     settings = Settings()
+    try:
+        idle_s = idle.idle_seconds()
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
 
     upstream.ScreenLock = WinScreenLock
-    upstream.INSTRUCTIONS = for_windows(upstream.INSTRUCTIONS)
+    upstream.INSTRUCTIONS = for_windows(upstream.INSTRUCTIONS, idle_s if settings.server_url is None else 0.0)
     for tool in upstream.TOOL_DEFINITIONS:
         tool.inputSchema = reworded(tool.inputSchema)
 
@@ -113,6 +127,8 @@ def main() -> None:
             app = make_app(ServerAddress(dexter_win.LOCAL_URL, None), runs_here=True)
     except ValueError as error:
         raise SystemExit(str(error)) from error
+    if idle_s:
+        upstream.app_lifespan = idle.with_idle_watch(upstream.app_lifespan, idle.IdleSessions(app, idle_s))
     anyio.run(upstream.serve, app)
 
 

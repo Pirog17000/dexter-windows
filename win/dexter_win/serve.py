@@ -24,7 +24,7 @@ from pathlib import Path
 import click
 
 import dexter_win
-from dexter_win import HOST, PORT, PORT_VARIABLE
+from dexter_win import HOST, PORT, PORT_VARIABLE, idle
 
 DEFAULT_DEVICE = "cuda:0"
 FAST, STOCK = "fast", "stock"
@@ -102,7 +102,7 @@ def load_runner(device: str, attention: str):
     return runner
 
 
-async def serve_until_stopped(runner, key: str | None, host: str, port: int) -> None:
+async def serve_until_stopped(runner, key: str | None, host: str, port: int, idle_s: float = 0.0) -> None:
     from dexter_server.config import WEBSOCKET_ROUTE  # noqa: PLC0415
     from dexter_server.server import SessionServer, process_log  # noqa: PLC0415
 
@@ -111,11 +111,20 @@ async def serve_until_stopped(runner, key: str | None, host: str, port: int) -> 
     for stop_signal in (signal.SIGINT, signal.SIGTERM, signal.SIGBREAK):
         signal.signal(stop_signal, lambda *_: loop.call_soon_threadsafe(server.stop))
     keyed = "with a key" if key else "without a key"
-    await server.run(
-        host,
-        port,
-        lambda: process_log.info("serving on ws://%s:%d%s, %s", host, port, WEBSOCKET_ROUTE, keyed),
-    )
+    stays = f"stops after {idle.shown(idle_s)} without use" if idle_s else "stays until stopped"
+    quiet = idle.Quiet()
+    idle.count_model_calls(runner, quiet)
+
+    def opened() -> None:
+        quiet.touch()
+        process_log.info("serving on ws://%s:%d%s, %s, %s", host, port, WEBSOCKET_ROUTE, keyed, stays)
+
+    watch = asyncio.create_task(idle.stop_when_idle(server, quiet, idle_s)) if idle_s else None
+    try:
+        await server.run(host, port, opened)
+    finally:
+        if watch is not None:
+            watch.cancel()
 
 
 @click.command()
@@ -136,7 +145,14 @@ async def serve_until_stopped(runner, key: str | None, host: str, port: int) -> 
     envvar="DEXTER_ATTENTION",
     help="The linear-attention kernel: this package's, or the slow one built into transformers.",
 )
-def main(host: str, port: int, device: str, attention: str) -> None:
+@click.option(
+    "--idle-exit-s",
+    default=None,
+    type=click.FloatRange(min=0),
+    help=f"Stop after this many seconds with no client and no model call. 0 never stops. "
+    f"[default: {idle.IDLE_VARIABLE}, or {idle.DEFAULT_IDLE_S:g}]",
+)
+def main(host: str, port: int, device: str, attention: str, idle_exit_s: float | None) -> None:
     dexter_win.use_install_folder()
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
     from dexter_server.config import LOG_FORMAT  # noqa: PLC0415
@@ -149,11 +165,15 @@ def main(host: str, port: int, device: str, attention: str) -> None:
 
     key = upstream.read_key()
     try:
+        idle_s = idle.idle_seconds() if idle_exit_s is None else idle_exit_s
+    except ValueError as error:
+        raise click.ClickException(str(error)) from error
+    try:
         runner = load_runner(device, attention)
     except ModelDirError as error:
         raise click.ClickException(str(error)) from error
     upstream.process_log.info("loaded the model on %s", device)
-    asyncio.run(serve_until_stopped(runner, key, host, port))
+    asyncio.run(serve_until_stopped(runner, key, host, port, idle_s))
 
 
 if __name__ == "__main__":

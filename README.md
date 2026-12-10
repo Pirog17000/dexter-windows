@@ -27,6 +27,8 @@ MCP for macOS only. This repository adds what Windows needs.
 - **A launcher in bare assembly.** [`dexter.exe`](launcher/dexter.asm) is 4096 bytes of MASM x64. It imports
   kernel32 and nothing else, has no C runtime, and ties the Python process to itself with a job object, so nothing
   is left running when it exits.
+- **Video memory given back.** The model takes about 2.6 GB of it. After 5 minutes without use the session is
+  closed and the server stops; the next `act` starts it again.
 - **A one-command installer** that keeps everything inside this folder.
 
 Measured on an RTX 3090:
@@ -77,6 +79,15 @@ or let the installer do it: `install.ps1 -RegisterClaude`. Start a new Claude Co
 something on your screen. Claude gets three tools, `act`, `close` and `setup`. The first `act` starts the model
 server by itself, which takes about 15 seconds, and the server stops when the MCP process ends.
 
+The model does not stay on the GPU for as long as Claude Code is open. A session that no tool call has touched for
+5 minutes is closed, and the server stops once nobody is connected and the model has not been called for that
+long. The next `act` opens a new session and loads the model again, in the same 15 seconds. To change the time,
+set `DEXTER_IDLE_S` to a number of seconds, and to `0` to keep the model loaded:
+
+```powershell
+claude mcp add --scope user -e DEXTER_IDLE_S=900 dexter -- "C:\path\to\dexter-windows\dexter.exe" mcp
+```
+
 Any other MCP client works the same way over stdio:
 
 ```json
@@ -102,6 +113,7 @@ It listens on `ws://127.0.0.1:8766/ws` and speaks upstream's protocol.
 | `--port` | `DEXTER_PORT` | `8766` | Also read by the MCP, so set the variable to move both. |
 | `--device` | `DEXTER_DEVICE` | `cuda:0` | Any torch device. |
 | `--attention` | `DEXTER_ATTENTION` | `fast` | `stock` switches back to the fallback inside transformers. |
+| `--idle-exit-s` | `DEXTER_IDLE_S` | `300` | Stop after this many seconds with no client and no model call. `0` never stops. The MCP reads the variable too, and closes a session unused for that long. |
 | `--host` | | `127.0.0.1` | |
 | | `DEXTER_SERVER_URL` | | Makes the MCP use a server that is already running somewhere instead of starting one. |
 
@@ -133,8 +145,9 @@ env\Scripts\python.exe -I win\tests\check_model.py
 
 runs the whole chain (launcher, MCP, server, model) against a drawn screen. It opens no window and touches neither
 your mouse nor your keyboard. `win\tests\bench_model.py` times a model step phase by phase and compares the fast
-attention kernel with the stock one. `win\tests\check_desktop.py` checks the WinAPI layer and does move the real
-pointer for a moment.
+attention kernel with the stock one. `win\tests\check_idle.py` leaves a session alone with a 12 second idle time
+and checks that the video memory comes back and that the next `act` loads the model again.
+`win\tests\check_desktop.py` checks the WinAPI layer and does move the real pointer for a moment.
 
 ## How it is put together
 
