@@ -85,7 +85,7 @@ long. The next `act` opens a new session and loads the model again, in the same 
 set `DEXTER_IDLE_S` to a number of seconds, and to `0` to keep the model loaded:
 
 ```powershell
-claude mcp add --scope user -e DEXTER_IDLE_S=900 dexter -- "C:\path\to\dexter-windows\dexter.exe" mcp
+claude mcp add --scope user dexter -e DEXTER_IDLE_S=900 -- "C:\path\to\dexter-windows\dexter.exe" mcp
 ```
 
 Any other MCP client works the same way over stdio:

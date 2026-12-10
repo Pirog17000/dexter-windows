@@ -88,7 +88,7 @@ claude mcp add --scope user dexter -- "C:\путь\к\dexter-windows\dexter.exe"
 переменная `DEXTER_IDLE_S` в секундах, `0` оставляет модель загруженной:
 
 ```powershell
-claude mcp add --scope user -e DEXTER_IDLE_S=900 dexter -- "C:\путь\к\dexter-windows\dexter.exe" mcp
+claude mcp add --scope user dexter -e DEXTER_IDLE_S=900 -- "C:\путь\к\dexter-windows\dexter.exe" mcp
 ```
 
 Любой другой MCP-клиент подключается так же, через stdio:
