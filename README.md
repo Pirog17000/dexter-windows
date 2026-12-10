@@ -47,7 +47,8 @@ The model card asks for a step about every 133 ms and says slower steps cost acc
 - About 16 GB of disk space, and about 9 GB of downloads
 
 Python is not needed beforehand: uv fetches its own 3.13. Visual Studio is not needed either: `dexter.exe` is in
-the repository, and `launcher\build.cmd` rebuilds it from the source if you would rather not trust a binary.
+the repository. If you would rather not trust a binary, `launcher\build.cmd` rebuilds it from the source; the
+link is deterministic, so the same MSVC toolset gives the same bytes.
 
 ## Install
 
