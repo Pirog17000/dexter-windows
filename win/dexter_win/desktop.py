@@ -30,6 +30,19 @@ ULONG_PTR = ctypes.c_size_t
 SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 76, 77, 78, 79
 MONITORINFOF_PRIMARY = 1
 INPUT_MOUSE = 0
+INPUT_KEYBOARD = 1
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
+VK_TAB = 0x09
+VK_RETURN = 0x0D
+# The keys of a US keyboard by character. A key combination names keys, not characters: Ctrl+T is the T key
+# whatever layout is active, and no key types "t" while the layout is Russian.
+US_KEYS = {
+    **{letter: ord(letter.upper()) for letter in "abcdefghijklmnopqrstuvwxyz"},
+    **{digit: ord(digit) for digit in "0123456789"},
+    " ": 0x20, ";": 0xBA, "=": 0xBB, ",": 0xBC, "-": 0xBD, ".": 0xBE, "/": 0xBF, "`": 0xC0,
+    "[": 0xDB, "\\": 0xDC, "]": 0xDD, "'": 0xDE,
+}  # fmt: skip
 MOUSEEVENTF_MOVE = 0x0001
 MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
@@ -89,8 +102,23 @@ class MOUSEINPUT(ctypes.Structure):
     ]
 
 
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wt.WORD),
+        ("wScan", wt.WORD),
+        ("dwFlags", wt.DWORD),
+        ("time", wt.DWORD),
+        ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+class INPUTUNION(ctypes.Union):
+    _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT)]
+
+
 class INPUT(ctypes.Structure):
-    _fields_ = [("type", wt.DWORD), ("mi", MOUSEINPUT)]
+    _anonymous_ = ("union",)
+    _fields_ = [("type", wt.DWORD), ("union", INPUTUNION)]
 
 
 class MSLLHOOKSTRUCT(ctypes.Structure):
@@ -139,6 +167,7 @@ class BITMAPINFO(ctypes.Structure):
 
 MONITORENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HANDLE, wt.HDC, ctypes.POINTER(wt.RECT), wt.LPARAM)
 WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+HWND_BITS = 0xFFFFFFFF
 HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wt.WPARAM, wt.LPARAM)
 
 
@@ -254,11 +283,31 @@ def move_event(point: ScreenPoint) -> INPUT:
     left, top = user32.GetSystemMetrics(SM_XVIRTUALSCREEN), user32.GetSystemMetrics(SM_YVIRTUALSCREEN)
     width, height = user32.GetSystemMetrics(SM_CXVIRTUALSCREEN), user32.GetSystemMetrics(SM_CYVIRTUALSCREEN)
     flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK
-    return INPUT(INPUT_MOUSE, MOUSEINPUT(absolute(point.x, left, width), absolute(point.y, top, height), 0, flags, 0, 0))
+    return INPUT(
+        type=INPUT_MOUSE,
+        mi=MOUSEINPUT(absolute(point.x, left, width), absolute(point.y, top, height), 0, flags, 0, 0),
+    )
 
 
 def flag_event(flags: int, data: int = 0) -> INPUT:
-    return INPUT(INPUT_MOUSE, MOUSEINPUT(0, 0, data & 0xFFFFFFFF, flags, 0, 0))
+    return INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(0, 0, data & 0xFFFFFFFF, flags, 0, 0))
+
+
+def key_event(vk: int, scan: int, flags: int) -> INPUT:
+    return INPUT(type=INPUT_KEYBOARD, ki=KEYBDINPUT(vk, scan, flags, 0, 0))
+
+
+def typed(character: str) -> list[INPUT]:
+    """The press and release that put one character into the app in front, whatever its keyboard layout."""
+    if character in ("\n", "\t"):
+        vk = VK_RETURN if character == "\n" else VK_TAB
+        return [key_event(vk, 0, 0), key_event(vk, 0, KEYEVENTF_KEYUP)]
+    units = character.encode("utf-16-le")
+    codes = [int.from_bytes(units[at : at + 2], "little") for at in range(0, len(units), 2)]
+    return [
+        *(key_event(0, code, KEYEVENTF_UNICODE) for code in codes),
+        *(key_event(0, code, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP) for code in codes),
+    ]
 
 
 def send(events: Sequence[INPUT]) -> None:
@@ -266,7 +315,7 @@ def send(events: Sequence[INPUT]) -> None:
     sent = user32.SendInput(len(events), batch, ctypes.sizeof(INPUT))
     if sent != len(events):
         raise OSError(
-            f"Windows took {sent} of {len(events)} mouse events. It blocks input while a UAC prompt or the lock "
+            f"Windows took {sent} of {len(events)} input events. It blocks input while a UAC prompt or the lock "
             "screen is up, and into windows of apps that run as administrator"
         )
 
@@ -316,7 +365,11 @@ def is_app_window(window: int) -> bool:
 
 
 def list_windows() -> tuple[WindowInfo, ...]:
-    """The visible top-level app windows, largest first. A window's number is its HWND."""
+    """The visible top-level app windows, largest first.
+
+    A window's number is the low 32 bits of its HWND, the only ones Windows gives meaning to. The full value can be
+    sign-extended past 2**53, which a JSON number in an MCP client cannot hold exactly.
+    """
     found: list[WindowInfo] = []
 
     def take(window, _data) -> bool:
@@ -324,7 +377,7 @@ def list_windows() -> tuple[WindowInfo, ...]:
             title = window_text(user32.GetWindowTextW, window)
             rect = window_rect(window)
             if title and rect is not None:
-                found.append(WindowInfo(int(window), owner_name(window), title, rect))
+                found.append(WindowInfo(int(window) & HWND_BITS, owner_name(window), title, rect))
         return True
 
     if not user32.EnumWindows(WNDENUMPROC(take), 0):
@@ -336,7 +389,8 @@ def resolve_key(name: str) -> PynputKey:
     if name in keyboard.Key.__members__:
         return keyboard.Key[name]
     if len(name) == 1:
-        return keyboard.KeyCode.from_char(name)
+        vk = US_KEYS.get(name.lower())
+        return keyboard.KeyCode.from_char(name) if vk is None else keyboard.KeyCode.from_vk(vk)
     raise ValueError(f"unknown key {name!r}; use a pynput Key name or one character")
 
 
@@ -392,13 +446,10 @@ class WinDesktop:
             self.release_keys(held)
 
     def type_text(self, text: str) -> None:
-        try:
-            self.keys.type(text)
-        except KeyboardController.InvalidCharacterException as error:
-            index, character = error.args
-            raise ValueError(
-                f"cannot type {character!r} at position {index}; the {index} characters before it were typed"
-            ) from error
+        """Sends characters, not keys. pynput would pick keys by the layout of this process, and the app in front
+        reads them by its own: with English here and Russian there, "reddit" would arrive as "куввше"."""
+        for character in text.replace("\r\n", "\n").replace("\r", "\n"):
+            send(typed(character))
 
     def press_keys(self, keys: Sequence[str]) -> None:
         with self.pressed(keys):
@@ -524,34 +575,48 @@ class GdiFrames:
 
     Upstream streams the whole display at 30 fps in a child process and crops it. Here there is no stream and no
     second process: one BitBlt of just the area per request.
+
+    Frames are asked for from several threads. A screen DC belongs to the thread that got it and dies with that
+    thread, so each read takes its own and gives it back. The memory DC and the bitmaps belong to the process.
     """
 
     def __init__(self, quality: int = JPEG_QUALITY) -> None:
         self.quality = quality
         self.lock = threading.Lock()
-        self.screen = None
         self.memory = None
         self.stock_bitmap = None
         self.surfaces: dict[tuple[int, int], Surface] = {}
 
     def start(self, display: Rect) -> None:
         with self.lock:
-            if self.screen is not None:
+            if self.memory is not None:
                 raise RuntimeError("screen capture is already started")
             screen = user32.GetDC(None)
             if not screen:
                 raise RuntimeError("Windows gave no screen to read")
-            self.screen, self.memory = screen, gdi32.CreateCompatibleDC(screen)
+            try:
+                self.memory = gdi32.CreateCompatibleDC(screen)
+            finally:
+                user32.ReleaseDC(None, screen)
+            if not self.memory:
+                self.memory = None
+                raise RuntimeError("Windows gave no memory to read the screen into")
 
     def newest(self, rect: Rect) -> bytes:
         with self.lock:
-            if self.screen is None:
+            if self.memory is None:
                 raise RuntimeError("screen capture is not started")
             surface = self.surface(rect.w, rect.h)
             previous = gdi32.SelectObject(self.memory, surface.bitmap)
             if self.stock_bitmap is None:
                 self.stock_bitmap = previous
-            copied = gdi32.BitBlt(self.memory, 0, 0, rect.w, rect.h, self.screen, rect.x, rect.y, SRCCOPY | CAPTUREBLT)
+            screen = user32.GetDC(None)
+            if not screen:
+                raise RuntimeError("Windows gave no screen to read")
+            try:
+                copied = gdi32.BitBlt(self.memory, 0, 0, rect.w, rect.h, screen, rect.x, rect.y, SRCCOPY | CAPTUREBLT)
+            finally:
+                user32.ReleaseDC(None, screen)
             if not copied:
                 raise RuntimeError(
                     "Windows did not let the screen be read. It hides the lock screen and UAC prompts from capture"
@@ -595,12 +660,11 @@ class GdiFrames:
 
     def stop(self) -> None:
         with self.lock:
-            if self.screen is None:
+            if self.memory is None:
                 return
             self.drop_surfaces()
             gdi32.DeleteDC(self.memory)
-            user32.ReleaseDC(None, self.screen)
-            self.screen = self.memory = self.stock_bitmap = None
+            self.memory = self.stock_bitmap = None
 
 
 def draw_cursor(target: int, rect: Rect) -> None:

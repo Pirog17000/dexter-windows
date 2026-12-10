@@ -15,7 +15,8 @@ MCP for macOS only. This repository adds what Windows needs.
 ## What is in here
 
 - **A Windows client and MCP server.** Screen capture, mouse, keyboard, the window list and detection of your own
-  hand on the mouse, all through WinAPI. Upstream's sources are fetched at a pinned commit and are not modified.
+  hand on the mouse, all through WinAPI. Key combinations and typed text work whatever keyboard layout is active.
+  Upstream's sources are fetched at a pinned commit and are not modified.
 - **A faster start.** Upstream's loader spends over a minute drawing random weights that the checkpoint then
   overwrites. Skipping that takes the model load from **77 s to 3.4 s**, with every tensor bit-identical.
 - **A replacement for the Triton kernels.** Qwen 3.5's linear attention is fast on Linux because of the Triton
@@ -115,9 +116,13 @@ If your antivirus dislikes a tiny unsigned executable, the launcher can be skipp
   cropped around their centre. Other monitors are listed but not driven.
 - Windows blocks input into windows of programs that run as administrator, and hides UAC prompts and the lock
   screen from capture.
-- Tested so far: capture, pointer movement and the input hook on a real desktop; the full chain from MCP to model
-  to click on a drawn screen with a recording mouse (`win\tests\check_model.py`). Long sessions in real
-  applications have had little testing. Reports are welcome.
+- It is a 0.8B model, and it shows. In live runs in Firefox it switched browser tabs 4 times out of 4, opened two
+  Reddit threads by their titles and used the browser's Back button. Asked for a card by a long Russian title, it
+  clicked the neighbouring card, twice. Three times it moved to the target and never pressed, until the 15 s
+  timeout. "Scroll down" did not scroll, and the planner turned the wheel itself. What helps: name a target by
+  short visible Latin text, give one target per instruction, and look at the frame after each step.
+- Tested so far, on one PC: an install into a clean folder, the full chain from MCP to model to click on a drawn
+  screen with a recording mouse (`win\tests\check_model.py`), and those live runs. Reports are welcome.
 - 147 ms a step is still a little above the 133 ms the model was trained for.
 
 ## Check an install
