@@ -1,0 +1,15 @@
+dexter-windows
+An unofficial Windows port of the client, MCP server and model-server start-up of Dexter-1.
+
+This project is not affiliated with or endorsed by Steelman Labs.
+
+It does not contain the Dexter-1 sources or weights. install.ps1 fetches them from their publishers:
+  https://github.com/Steelman-Labs/dexter            (Apache License 2.0)
+  https://huggingface.co/SteelmanLabs/Dexter-1-0.8B  (Apache License 2.0)
+
+Parts of win/dexter_win follow the structure of code in Steelman-Labs/dexter and reword text from it
+(the MCP instructions, loadable_checkpoint). Those parts are used under the Apache License 2.0.
+
+win/dexter_win/fast_attention.py computes the chunked gated delta rule of Qwen 3.5's linear attention.
+It is written to give the same result as torch_chunk_gated_delta_rule in Hugging Face transformers
+(Apache License 2.0), which in turn follows flash-linear-attention (MIT License).

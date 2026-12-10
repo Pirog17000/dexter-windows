@@ -1,0 +1,10 @@
+# Made by install.ps1 and at run time
+/repo/
+/env/
+/hf/
+/logs/
+/state/
+
+__pycache__/
+*.obj
+/win/tests/out/
