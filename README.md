@@ -163,6 +163,22 @@ win\dexter_win\
 install.ps1           fetches upstream and the weights, builds env\
 ```
 
+### Reproduce Windows input cleanup without desktop input
+
+Run the test from the installation folder.
+
+```powershell
+.\env\Scripts\python.exe -I .\win	ests	est_partial_input.py
+```
+
+The test substitutes a recording SendInput function. One case accepts a move
+and a left-button press from a three-event batch, then rejects the last
+event. Cleanup must send the left-button release. Other cases cover retrying
+a partially accepted cleanup, a partial double-click, and an interrupted drag.
+If Windows rejects a release, the client keeps the button marked as held so
+a later cleanup can retry it.
+
+
 Upstream is pinned to commit `92e4d53` (v0.1.0), because the port patches names inside its modules at run time.
 
 ## License
