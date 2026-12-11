@@ -14,9 +14,14 @@ from typing import Literal
 from PIL import Image
 from pynput import keyboard
 from pynput.keyboard import Controller as KeyboardController
-
 from vla_client.config import JPEG_QUALITY
-from vla_client.screen import CaptureRestart, MouseCommand, ScreenPoint, WindowInfo, sizeable
+from vla_client.screen import (
+    CaptureRestart,
+    MouseCommand,
+    ScreenPoint,
+    WindowInfo,
+    sizeable,
+)
 from vla_protocol import Rect
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -310,14 +315,22 @@ def typed(character: str) -> list[INPUT]:
     ]
 
 
+class PartialInputError(OSError):
+    """Windows accepted only the first sent events of a SendInput batch."""
+
+    def __init__(self, sent: int, total: int) -> None:
+        self.sent = sent
+        super().__init__(
+            f"Windows took {sent} of {total} input events. It blocks input while a UAC prompt or the lock "
+            "screen is up, and into windows of apps that run as administrator"
+        )
+
+
 def send(events: Sequence[INPUT]) -> None:
     batch = (INPUT * len(events))(*events)
     sent = user32.SendInput(len(events), batch, ctypes.sizeof(INPUT))
     if sent != len(events):
-        raise OSError(
-            f"Windows took {sent} of {len(events)} input events. It blocks input while a UAC prompt or the lock "
-            "screen is up, and into windows of apps that run as administrator"
-        )
+        raise PartialInputError(sent, len(events))
 
 
 def window_text(reader, window: int) -> str:
@@ -421,27 +434,44 @@ class WinDesktop:
 
     def apply(self, command: MouseCommand) -> None:
         events = [move_event(command.position)]
-        if command.left_down != self.left_down:
-            events.append(flag_event(BUTTON_FLAGS["left"][0 if command.left_down else 1]))
-        if command.right_down != self.right_down:
-            events.append(flag_event(BUTTON_FLAGS["right"][0 if command.right_down else 1]))
+        changes: list[tuple[int, str, bool]] = []
+        for button, down in (("left", command.left_down), ("right", command.right_down)):
+            self.add_button_change(events, changes, button, down)
         if command.scroll_ticks:
             events.append(flag_event(MOUSEEVENTF_WHEEL, command.scroll_ticks * WHEEL_DELTA))
-        send(events)
-        self.left_down, self.right_down = command.left_down, command.right_down
+        self.send_with_buttons(events, changes)
+
+    def add_button_change(
+        self, events: list[INPUT], changes: list[tuple[int, str, bool]], button: ButtonName, down: bool
+    ) -> None:
+        attribute = f"{button}_down"
+        if down != getattr(self, attribute):
+            events.append(flag_event(BUTTON_FLAGS[button][0 if down else 1]))
+            changes.append((len(events), attribute, down))
+
+    def send_with_buttons(self, events: list[INPUT], changes: list[tuple[int, str, bool]]) -> None:
+        sent = 0
+        try:
+            send(events)
+            sent = len(events)
+        except PartialInputError as error:
+            sent = error.sent
+            raise
+        finally:
+            for required, attribute, down in changes:
+                if sent >= required:
+                    setattr(self, attribute, down)
 
     def release_all(self) -> None:
-        events = []
-        if self.left_down:
-            events.append(flag_event(MOUSEEVENTF_LEFTUP))
-        if self.right_down:
-            events.append(flag_event(MOUSEEVENTF_RIGHTUP))
-        self.left_down = self.right_down = False
+        events: list[INPUT] = []
+        changes: list[tuple[int, str, bool]] = []
+        for button in BUTTON_FLAGS:
+            self.add_button_change(events, changes, button, False)
         with self.held_keys_lock:
             held = list(self.held_keys)
         try:
             if events:
-                send(events)
+                self.send_with_buttons(events, changes)
         finally:
             self.release_keys(held)
 
@@ -503,7 +533,12 @@ class WinMouse:
         if not 1 <= count <= MAX_CLICK_COUNT:
             raise ValueError(f"count must be between 1 and {MAX_CLICK_COUNT}")
         down, up = BUTTON_FLAGS[button]
-        send([move_event(at), *([flag_event(down), flag_event(up)] * count)])
+        try:
+            send([move_event(at), *([flag_event(down), flag_event(up)] * count)])
+        except PartialInputError as error:
+            if error.sent and error.sent % 2 == 0:
+                send([flag_event(up)])
+            raise
 
     def drag(self, start: ScreenPoint, end: ScreenPoint) -> None:
         send([move_event(start), flag_event(MOUSEEVENTF_LEFTDOWN)])
